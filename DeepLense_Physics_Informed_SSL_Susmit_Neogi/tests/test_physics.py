@@ -66,3 +66,44 @@ def test_substructure_sparsity_loss_is_callable_on_an_instance():
     kappa = torch.ones(2, 1, 4, 4)
     smooth = torch.zeros(2, 1, 4, 4)
     assert Physics().substructure_sparsity_loss(kappa, smooth).item() == pytest.approx(1.0)
+
+
+def test_poisson_loss_on_a_3x3_map_uses_the_single_interior_pixel():
+    psi = torch.zeros(1, 1, 3, 3)
+    psi[..., 1, 1] = 1.0  # interior Laplacian = 0+0+0+0 - 4*1 = -4
+    kappa = torch.zeros_like(psi)
+    kappa[..., 1, 1] = -2.0  # 2 kappa = -4 at the centre
+    kappa[..., 0, 0] = 50.0  # border value, must be ignored
+    assert Physics().poisson_loss(psi, kappa).item() < 1e-12
+    kappa[..., 1, 1] = 0.0
+    assert Physics().poisson_loss(psi, kappa).item() == pytest.approx(16.0)
+
+
+@pytest.mark.parametrize("shape", [(2, 5), (5, 2), (2, 2), (1, 1)])
+def test_poisson_loss_rejects_maps_without_an_interior(shape):
+    psi = torch.zeros(1, 1, *shape)
+    with pytest.raises(ValueError, match="at least 3x3"):
+        Physics().poisson_loss(psi, torch.zeros_like(psi))
+
+
+@pytest.mark.parametrize("shape", [(2, 5), (5, 2)])
+def test_laplacian_keeps_the_input_shape_for_small_maps(shape):
+    # laplacian_2d itself has no size restriction; only poisson_loss needs an interior.
+    field = torch.ones(1, 1, *shape)
+    lap = Physics().laplacian_2d(field)
+    assert lap.shape == field.shape
+    assert torch.isfinite(lap).all()
+
+
+def test_laplacian_border_reflects_the_zero_padding():
+    # A constant field has zero Laplacian, but each missing neighbour at the
+    # border counts as 0: edges give -1, corners give -2.
+    lap = Physics().laplacian_2d(torch.ones(1, 1, 4, 4))[0, 0]
+    assert torch.allclose(lap[1:-1, 1:-1], torch.zeros(2, 2))
+    assert lap[0, 1].item() == pytest.approx(-1.0)
+    assert lap[0, 0].item() == pytest.approx(-2.0)
+
+
+def test_laplacian_preserves_dtype():
+    field = torch.zeros(1, 1, 5, 5, dtype=torch.float64)
+    assert Physics().laplacian_2d(field).dtype == torch.float64

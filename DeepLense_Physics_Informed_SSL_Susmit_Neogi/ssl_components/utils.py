@@ -37,7 +37,11 @@ class Physics:
 
         return alpha_x, alpha_y
     def laplacian_2d(self, field):
-        # 5-point stencil for the second derivative (unit pixel spacing).
+        # 5-point finite-difference Laplacian, d2/dx2 + d2/dy2, assuming a spacing
+        # of 1 along both pixel axes (divide by h**2 for a physical spacing h).
+        # The output has the input's shape. On the outermost row/column the
+        # stencil reads the zero padding, so those values are not a Laplacian of
+        # the field unless it is zero just outside the frame.
         kernel = torch.tensor(
         [[0., 1., 0.],
          [1., -4., 1.],
@@ -71,8 +75,15 @@ class Physics:
         return pred_lens
     
     def poisson_loss(self, psi_pred, kappa_pred):
+        # Lensing Poisson equation, nabla^2 psi = 2 kappa, checked only on interior
+        # pixels, where laplacian_2d does not depend on the zero padding.
+        height, width = psi_pred.shape[-2:]
+        if height < 3 or width < 3:
+            raise ValueError(
+                f'poisson_loss needs maps of at least 3x3 pixels to have an interior, '
+                f'got {height}x{width}'
+            )
         laplacian_psi = self.laplacian_2d(psi_pred)
-        # Drop the 1-pixel border: the zero padding makes the stencil wrong there.
         inner = (..., slice(1, -1), slice(1, -1))
         return F.mse_loss(laplacian_psi[inner], 2.0 * kappa_pred[inner])
 
