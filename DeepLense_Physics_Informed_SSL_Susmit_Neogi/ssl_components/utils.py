@@ -37,13 +37,14 @@ class Physics:
 
         return alpha_x, alpha_y
     def laplacian_2d(self, field):
+        # 5-point stencil for the second derivative (unit pixel spacing).
         kernel = torch.tensor(
-        [[-1., 0., 1.],
-         [-2., 0., 2.],
-         [-1., 0., 1.]],
+        [[0., 1., 0.],
+         [1., -4., 1.],
+         [0., 1., 0.]],
         device=field.device,
         dtype=field.dtype
-        ).view(1,1,3,3) / 8.
+        ).view(1,1,3,3)
         return F.conv2d(field, kernel, padding=1)
     @staticmethod
     def lens_prediction(source, alpha):
@@ -71,7 +72,9 @@ class Physics:
     
     def poisson_loss(self, psi_pred, kappa_pred):
         laplacian_psi = self.laplacian_2d(psi_pred)
-        return F.mse_loss(laplacian_psi, 2.0 * kappa_pred)
+        # Drop the 1-pixel border: the zero padding makes the stencil wrong there.
+        inner = (..., slice(1, -1), slice(1, -1))
+        return F.mse_loss(laplacian_psi[inner], 2.0 * kappa_pred[inner])
 
     def deflection_consistency_loss(self, psi_pred):
         alpha_x, alpha_y = self.potential_gradient(psi_pred)
@@ -82,6 +85,7 @@ class Physics:
         curl = d_alpha_x_dy[:, :, :min_h, :min_w] - d_alpha_y_dx[:, :, :min_h, :min_w]
         return (curl**2).mean()
     
+    @staticmethod
     def substructure_sparsity_loss(kappa_pred, kappa_smooth):
         residual = kappa_pred - kappa_smooth
         return torch.abs(residual).mean()
