@@ -112,27 +112,32 @@ def total_variation(x):
 def physics_reconstruction_loss(model, batch):
     """Input-anchored loss: MSE on the preprocessed image is the main data term;
     a secondary MSE on the (log + z-normalised) raw flux head keeps the physical
-    scale represented. The remaining terms are small-weight physics regularisers."""
+    scale represented. The remaining terms are small-weight physics regularisers.
+
+    Terms with zero weight are skipped instead of multiplied by zero, because
+    0 * NaN and 0 * inf are NaN in floating point."""
     preprocessed, raw = batch
     _, _, psi, kappa, img_recon, raw_recon = model(preprocessed)
 
-    L_rec = F.mse_loss(img_recon, preprocessed)
-    L_raw_rec = F.mse_loss(raw_recon, raw)
-    L_poisson = physics.poisson_loss(psi, kappa)
-    L_curl = physics.deflection_consistency_loss(psi)
-    L_smooth_psi = total_variation(psi)
-    L_smooth_kappa = total_variation(kappa)
-    L_pos_kappa = F.relu(-kappa).pow(2).mean()
+    loss = 0.0
+    if REC_WEIGHT != 0:
+        loss = loss + REC_WEIGHT * F.mse_loss(img_recon, preprocessed)
+    if RAW_REC_WEIGHT != 0:
+        loss = loss + RAW_REC_WEIGHT * F.mse_loss(raw_recon, raw)
+    if POISSON_WEIGHT != 0:
+        loss = loss + POISSON_WEIGHT * physics.poisson_loss(psi, kappa)
+    if CURL_WEIGHT != 0:
+        loss = loss + CURL_WEIGHT * physics.deflection_consistency_loss(psi)
+    if SMOOTH_PSI_WEIGHT != 0:
+        loss = loss + SMOOTH_PSI_WEIGHT * total_variation(psi)
+    if SMOOTH_KAPPA_WEIGHT != 0:
+        loss = loss + SMOOTH_KAPPA_WEIGHT * total_variation(kappa)
+    if POS_KAPPA_WEIGHT != 0:
+        loss = loss + POS_KAPPA_WEIGHT * F.relu(-kappa).pow(2).mean()
 
-    return (
-        REC_WEIGHT * L_rec
-        + RAW_REC_WEIGHT * L_raw_rec
-        + POISSON_WEIGHT * L_poisson
-        + CURL_WEIGHT * L_curl
-        + SMOOTH_PSI_WEIGHT * L_smooth_psi
-        + SMOOTH_KAPPA_WEIGHT * L_smooth_kappa
-        + POS_KAPPA_WEIGHT * L_pos_kappa
-    )
+    if not torch.is_tensor(loss):
+        raise ValueError('All pretraining loss weights are zero; set at least one weight to a nonzero value.')
+    return loss
 
 
 def train_one_epoch(model, dataloader, optimiser):
