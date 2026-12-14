@@ -27,7 +27,7 @@ Check that files use the `.npy` suffix and that class-specific datasets place th
 
 ### An encoder checkpoint is missing
 
-Run pretraining first, or pass the intended path with `--encoder-checkpoint`. Note that regression and the random-feature baseline have default encoder filenames different from the default pretraining output.
+Run pretraining first, or pass the intended path with `--encoder-checkpoint`. Note that regression and the random-feature baseline have default encoder filenames different from the default pretraining output. Frozen-encoder classification does not fall back to a random encoder; use `--random-init` only when an untrained baseline is intended.
 
 ### The pretraining train and validation losses use the same data
 

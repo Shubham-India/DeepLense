@@ -148,21 +148,50 @@ def infer_encoder_embed_dim(encoder):
     raise ValueError('Could not infer encoder embedding dimension.')
 
 
-def load_frozen_encoder(checkpoint_path, device):
+def load_frozen_encoder(checkpoint_path, device, random_init=False):
+    # Accepts a LensModel state_dict (raw or under 'model_state_dict'). Only the 'vit_encoder.' entries
+    # are used and must match the encoder exactly; decoder entries are ignored. With random_init=True
+    # no checkpoint is read.
     lens_model = LensModel(64, 16, 1).to(device)
+    if random_init:
+        print('Using a randomly initialized encoder (--random-init); no checkpoint is loaded.')
+        return lens_model.vit_encoder
+
     checkpoint_path = Path(checkpoint_path)
-    if checkpoint_path.exists():
-        state_dict = torch.load(checkpoint_path, map_location=device)
-        if isinstance(state_dict, dict) and 'model_state_dict' in state_dict:
-            state_dict = state_dict['model_state_dict']
-        missing_keys, unexpected_keys = lens_model.load_state_dict(state_dict, strict=False)
-        print(f'Loaded encoder checkpoint: {checkpoint_path}')
-        if missing_keys:
-            print(f'Missing checkpoint keys: {len(missing_keys)}')
-        if unexpected_keys:
-            print(f'Unexpected checkpoint keys: {len(unexpected_keys)}')
-    else:
-        print(f'No encoder checkpoint found at {checkpoint_path}; using random frozen encoder.')
+    if not checkpoint_path.is_file():
+        raise FileNotFoundError(
+            f'Encoder checkpoint not found: {checkpoint_path}. Run pretraining first, pass the intended '
+            f'file with --encoder-checkpoint, or use --random-init to evaluate a random encoder on purpose.'
+        )
+    try:
+        state_dict = torch.load(checkpoint_path, map_location=device, weights_only=True)
+    except Exception as error:
+        raise RuntimeError(f'Could not read encoder checkpoint {checkpoint_path}: {error}') from error
+    if isinstance(state_dict, dict) and 'model_state_dict' in state_dict:
+        state_dict = state_dict['model_state_dict']
+    if not isinstance(state_dict, dict):
+        raise TypeError(
+            f'Encoder checkpoint {checkpoint_path} must contain a state_dict, got {type(state_dict).__name__}.'
+        )
+
+    prefix = 'vit_encoder.'
+    encoder_state = {
+        key[len(prefix):]: value
+        for key, value in state_dict.items()
+        if isinstance(key, str) and key.startswith(prefix)
+    }
+    if not encoder_state:
+        raise ValueError(
+            f'Encoder checkpoint {checkpoint_path} has no {prefix!r} entries. Expected a LensModel state_dict '
+            f'as saved by experiments/pretraining/train.py.'
+        )
+    try:
+        lens_model.vit_encoder.load_state_dict(encoder_state)
+    except RuntimeError as error:
+        raise RuntimeError(
+            f'Encoder weights in {checkpoint_path} do not match LensModel(64, 16, 1): {error}'
+        ) from error
+    print(f'Loaded encoder checkpoint: {checkpoint_path} ({len(encoder_state)} encoder tensors)')
     return lens_model.vit_encoder
 
 
@@ -224,7 +253,13 @@ def parse_args():
     parser.add_argument('--weight-decay', type=float, default=1e-4)
     parser.add_argument('--hidden-dim', type=int, default=512)
     parser.add_argument('--feature-index', type=int, default=1, help='Encoder tuple output to pool: 0 for tokens, 1 for projected latent.')
-    parser.add_argument('--encoder-checkpoint', default=ENCODER_CHECKPOINT_PATH)
+    encoder_source = parser.add_mutually_exclusive_group()
+    encoder_source.add_argument('--encoder-checkpoint', default=ENCODER_CHECKPOINT_PATH)
+    encoder_source.add_argument(
+        '--random-init',
+        action='store_true',
+        help='Evaluate a randomly initialized encoder on purpose instead of loading --encoder-checkpoint.',
+    )
     parser.add_argument('--classifier-checkpoint', default=CLASSIFIER_CHECKPOINT_PATH)
     parser.add_argument('--device', default=DEVICE)
     return parser.parse_args()
@@ -240,7 +275,7 @@ def main():
         num_workers=args.num_workers,
     )
 
-    encoder = load_frozen_encoder(args.encoder_checkpoint, device)
+    encoder = load_frozen_encoder(args.encoder_checkpoint, device, random_init=args.random_init)
     embed_dim = infer_encoder_embed_dim(encoder)
     model = FrozenEncoderClassifier(
         encoder=encoder,
